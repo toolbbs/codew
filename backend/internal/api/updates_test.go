@@ -48,10 +48,19 @@ func TestUpdateAvailableDoesNotAllowDowngrade(t *testing.T) {
 }
 
 func codewManifestFixture() updateManifest {
+	return codewManifestFixtureForVersion("0.7.9")
+}
+
+func nextCodewManifestFixture() updateManifest {
+	return codewManifestFixtureForVersion("0.7.10")
+}
+
+func codewManifestFixtureForVersion(version string) updateManifest {
+	packageName := "codew-v" + version + "-next.zip"
 	return updateManifest{
-		Version: "0.7.9", Latest: "0.7.9-next-agent-xray", Codename: "next",
-		Package: "codew-v0.7.9-next.zip", SHA256: strings.Repeat("a", 64),
-		DownloadURL: "https://releases.invalid/codew-v0.7.9-next.zip?download=1&value='$(false)'&literal=`false`",
+		Version: version, Latest: version + "-next-agent-xray", Codename: "next",
+		Package: packageName, SHA256: strings.Repeat("a", 64),
+		DownloadURL: "https://releases.invalid/" + packageName + "?download=1&value='$(false)'&literal=`false`",
 	}
 }
 
@@ -262,12 +271,10 @@ func TestCodewManualCommandPreservesGuardsAndLiteralURL(t *testing.T) {
 
 func TestCodewManualCommandAPIDoesNotExecuteOrDowngrade(t *testing.T) {
 	t.Setenv("CODEW_UPDATE_MANIFEST_URL", "https://manifest.invalid/version.json")
-	for _, version := range []string{"0.7.9", "0.7.8", "0.7.8.0", "0.7.7.5"} {
-		fixture := codewManifestFixture()
-		fixture.Version = version
-		fixture.Latest = version + "-next-agent-xray"
-		fixture.Package = "codew-v" + version + "-next.zip"
-		fixture.DownloadURL = "https://releases.invalid/" + fixture.Package
+	current, _, _ := strings.Cut(panelVersion, "-")
+	next := nextCodewManifestFixture().Version
+	for _, version := range []string{next, current, current + ".0", "0.7.8", "0.7.8.0", "0.7.7.5"} {
+		fixture := codewManifestFixtureForVersion(version)
 		body, err := json.Marshal(fixture)
 		if err != nil {
 			t.Fatal(err)
@@ -282,7 +289,7 @@ func TestCodewManualCommandAPIDoesNotExecuteOrDowngrade(t *testing.T) {
 		if recorder.Code != http.StatusOK || requests.Load() != 1 {
 			t.Fatal("command generation changed HTTP contract or made extra network requests")
 		}
-		if version == "0.7.9" {
+		if version == next {
 			if response["ok"] != true || response["command"] != manualUpdateCommand(fixture) {
 				t.Fatal("newer validated release did not produce the reviewed command")
 			}

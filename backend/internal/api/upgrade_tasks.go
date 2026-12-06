@@ -278,22 +278,35 @@ if __name__ == '__main__': main()
 type upgradeCommand func(context.Context, string, []string, []byte) ([]byte, error)
 
 type upgradeManager struct {
-	root     string
-	workRoot string
-	cli      string
-	command  upgradeCommand
+	root         string
+	workRoot     string
+	cli          string
+	command      upgradeCommand
+	runtimeProbe upgradeCommand
 }
 
 func newUpgradeManager() upgradeManager {
-	return upgradeManager{root: installDir, workRoot: "/root/codew-upgrades", cli: "/usr/local/bin/codew", command: runUpgradeCommand}
+	return upgradeManager{
+		root: installDir, workRoot: "/root/codew-upgrades", cli: "/usr/local/bin/codew",
+		command: runUpgradeCommand, runtimeProbe: runUpgradeProbeCommand,
+	}
 }
 
 func runUpgradeCommand(ctx context.Context, name string, args []string, input []byte) ([]byte, error) {
+	return runUpgradeProcess(ctx, name, args, input, (*exec.Cmd).CombinedOutput)
+}
+
+func runUpgradeProbeCommand(ctx context.Context, name string, args []string, input []byte) ([]byte, error) {
+	// The probe emits JSON on stdout; failures retain stderr in exec.ExitError.
+	return runUpgradeProcess(ctx, name, args, input, (*exec.Cmd).Output)
+}
+
+func runUpgradeProcess(ctx context.Context, name string, args []string, input []byte, output func(*exec.Cmd) ([]byte, error)) ([]byte, error) {
 	bounded, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(bounded, name, args...)
 	cmd.Stdin = bytes.NewReader(input)
-	return cmd.CombinedOutput()
+	return output(cmd)
 }
 
 func validUpgradeTaskID(id string) bool {
@@ -553,7 +566,7 @@ keys=('app_dir','config_dir','mode','version','api_port','panel_port','web_path'
 print(json.dumps(dict(zip(keys,sys.argv[1:]))))
 PY_RUNTIME
 `
-	out, err := m.command(ctx, "bash", []string{"-c", script}, nil)
+	out, err := m.runtimeProbe(ctx, "bash", []string{"-c", script}, nil)
 	if err != nil || json.Unmarshal(out, &result) != nil || result.AppDir != m.root || result.Mode != "fast" || result.Version != panelVersion || result.PID != strconv.Itoa(os.Getpid()) {
 		return upgradeRuntime{}, fmt.Errorf("只支持已确认归属的标准目录 fast/systemd 安装；请使用人工命令核查其它安装")
 	}

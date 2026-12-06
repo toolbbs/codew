@@ -1,5 +1,12 @@
 # Changelog
 
+## V0.7.9 stable-engineering (unreleased)
+
+- Synchronize source, frontend, API, Agent, and installer version metadata for the local candidate.
+- Parse the BBR helper's JSON status without changing how BBR is enabled or disabled.
+- Add the explicit `--stable` installer entry while retaining custom manifests and existing package validation.
+- Real upgrades from Codew v0.7.8 and whole-machine snapshot rollback are pending acceptance.
+
 ## V0.7.8 stable-engineering (2026-10-07)
 
 - Use `VERSION` as the source version baseline and synchronize runtime version labels.

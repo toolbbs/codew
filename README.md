@@ -4,7 +4,7 @@ codew 是一个面向跨境业务网络节点管理的控制台，用于统一�
 
 ## 当前版本
 
-- 源码开发版本：`0.7.8-stable-engineering`
+- 源码开发版本：`0.7.9-stable-engineering`
 - 已发布版本：`0.7.8-stable-engineering`（Codew 首版），见 [GitHub Release v0.7.8](https://github.com/toolbbs/codew/releases/tag/v0.7.8)。
 - 首版仅支持 **Ubuntu 22.04 LTS、x86_64（amd64）、fast/systemd 全新安装**。本地 ZIP 安装和重启，以及使用预发布测试清单的在线安装和客户端联网已通过真机验证。
 - 在线升级、旧 ZXY Panel 原地迁移、Debian、Docker、其他架构和跨模式切换不在本次验收范围内。下方旧品牌发布记录仅供历史参考。
@@ -42,6 +42,14 @@ CODEW_INSTALL_MODE=fast FRESH_INSTALL=false \
 ```
 
 安装完成后请更换管理员密码。不要公开包含密码、Token、完整面板入口或节点链接的安装日志。如果安装报错，先保留脱敏日志，不要直接重复执行。
+
+### 短命令（候选，尚未上线）
+
+以下命令仅供 v0.7.9 发布审核，须等 v0.7.9 标签发布并切换正式清单后才可使用。它先完整下载入口脚本，再执行；入口标签不锁定实际安装版本。包的 SHA256 和 ZIP 预检保留，但短命令不单独校验入口脚本的 SHA256。
+
+```bash
+(f=$(mktemp) && trap 'rm -f -- "$f"' EXIT && curl -fsSL --proto '=https' --proto-redir '=https' -o "$f" 'https://raw.githubusercontent.com/toolbbs/codew/v0.7.9/install.sh' && CODEW_INSTALL_MODE=fast FRESH_INSTALL=false bash "$f" --stable)
+```
 
 ## 升级与迁移
 

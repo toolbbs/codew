@@ -54,11 +54,17 @@ function candidate(root) {
 
 function historicalManifest(root) {
   const manifest = JSON.parse(readFileSync(join(root, 'example.version.json'), 'utf8'))
-  const oldPackage = manifest.package.replace(/^codew-v/, 'zxy-panel-v')
+  const version = '0.7.8'
+  const latest = `${version}-${manifest.codename}`
+  const oldPackage = `zxy-panel-v${latest}.zip`
   writeFileSync(join(root, 'version.json'), JSON.stringify({
     ...manifest,
+    version,
+    latest,
     package: oldPackage,
-    download_url: manifest.download_url.replace(manifest.package, oldPackage),
+    download_url: manifest.download_url
+      .replace(`/download/v${manifest.version}/`, `/download/v${version}/`)
+      .replace(manifest.package, oldPackage),
     sha256: 'a'.repeat(64)
   }))
 }
@@ -186,7 +192,7 @@ test('detects a stale hardcoded build codename', (t) => {
 test('development rejects a newer published version using numeric comparison', (t) => {
   const root = fixture(t)
   candidate(root)
-  mutate(root, 'candidate-manifest.json', (text) => text.replaceAll('0.7.8', '0.7.10'))
+  mutate(root, 'candidate-manifest.json', (text) => text.replaceAll('0.7.9', '0.7.10'))
   const result = check(root, '--mode', 'dev', '--manifest', 'candidate-manifest.json')
   assert.equal(result.status, 1, result.output)
   assert.match(result.output, /published version is newer/)
@@ -256,7 +262,7 @@ test('release rejects a package whose bytes no longer match SHA256', (t) => {
 test('release rejects a download URL pointing to a different tag', (t) => {
   const root = fixture(t)
   const { packagePath } = candidate(root)
-  mutate(root, 'candidate-manifest.json', (text) => text.replace('/download/v0.7.8/', '/download/v0.7.7.5/'))
+  mutate(root, 'candidate-manifest.json', (text) => text.replace('/download/v0.7.9/', '/download/v0.7.7.5/'))
   const result = check(root, '--mode', 'release', '--manifest', 'candidate-manifest.json', '--package', packagePath)
   assert.equal(result.status, 1, result.output)
   assert.match(result.output, /download_url tag\/package mismatch/)

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="0.7.8-stable-engineering"
+VERSION="0.7.9-stable-engineering"
 declare -A INSTALL_INPUT=()
 for input_key in APP_DIR CONFIG_DIR API_PORT WEB_PORT PANEL_PORT WEB_BASE_PATH \
   AUTO_AGENT INSTALL_XRAY SETUP_XRAY_SERVICE CODEW_FORCE_INSTALL_XRAY \
@@ -1198,17 +1198,29 @@ enable_default_bbr() {
   fi
 
   step "Checking and enabling BBR network optimization"
-  local result
-  if result="$(CODEW_BBR_AUTO_ENABLE=true codew-netopt --json enable-bbr 2>&1)"; then
-    printf '%s\n' "$result"
-    if printf '%s' "$result" | grep -q '"enabled": true'; then
-      echo "BBR network optimization enabled."
-    else
-      echo "BBR is unsupported or remains disabled; panel installation continues normally."
-    fi
-  else
+  local result state
+  if ! result="$(CODEW_BBR_AUTO_ENABLE=true codew-netopt --json enable-bbr)"; then
     printf '%s\n' "$result"
     echo "BBR enable attempt failed; panel installation continues normally."
+    return 0
+  fi
+
+  printf '%s\n' "$result"
+  if ! state="$(printf '%s\n' "$result" | python3 -I -c '
+import json, sys
+try:
+    status = json.load(sys.stdin)
+except (ValueError, RecursionError):
+    sys.exit(1)
+if not isinstance(status, dict) or type(status.get("enabled")) is not bool:
+    sys.exit(1)
+print("enabled" if status["enabled"] else "disabled")
+')"; then
+    echo "BBR status could not be verified; panel installation continues normally."
+  elif [[ "$state" == enabled ]]; then
+    echo "BBR network optimization enabled."
+  else
+    echo "BBR is unsupported or remains disabled; panel installation continues normally."
   fi
 }
 
@@ -1225,6 +1237,79 @@ post_install_self_check() {
     codew doctor || { run_cli_function report_runtime_state; return 1; }
   else
     fail 'Installed CLI is missing; installation success is not confirmed.'
+    return 1
+  fi
+
+  if ! python3 -I - "$PANEL_PORT" "$WEB_BASE_PATH" <<'PY_FRONTEND_CHECK'; then
+import http.client
+import re
+import sys
+from html.parser import HTMLParser
+from urllib.parse import urljoin, urlsplit
+
+port, prefix = sys.argv[1:]
+home = f"/{prefix}/"
+types = {"JavaScript": {"application/javascript", "text/javascript", "application/x-javascript"},
+         "CSS": {"text/css"}}
+
+class Assets(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.references = []
+
+    def handle_starttag(self, tag, attributes):
+        attrs = dict(attributes)
+        if tag == "script" and attrs.get("src"):
+            self.references.append(("JavaScript", attrs["src"]))
+        if tag == "link" and attrs.get("href"):
+            rel = (attrs.get("rel") or "").lower().split()
+            if "stylesheet" in rel:
+                self.references.append(("CSS", attrs["href"]))
+            elif "modulepreload" in rel:
+                self.references.append(("JavaScript", attrs["href"]))
+
+def fetch(path, label, allowed, size):
+    connection = http.client.HTTPConnection("127.0.0.1", int(port), timeout=5)
+    try:
+        connection.request("GET", path)
+        response = connection.getresponse()
+        if response.status != 200:
+            raise ValueError(f"{label} returned HTTP {response.status}")
+        media_type = response.getheader("Content-Type", "").split(";", 1)[0].strip().lower()
+        if media_type not in allowed:
+            raise ValueError(f"{label} returned an unexpected content type")
+        return response.read(size)
+    finally:
+        connection.close()
+
+try:
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", prefix):
+        raise ValueError("invalid panel path")
+    maximum = 1024 * 1024
+    html = fetch(home, "panel homepage", {"text/html"}, maximum + 1)
+    if len(html) > maximum:
+        raise ValueError("panel homepage exceeds the check size limit")
+    assets = Assets()
+    assets.feed(html.decode("utf-8"))
+    assets.close()
+    if {kind for kind, _ in assets.references} != set(types):
+        raise ValueError("panel homepage does not reference both JavaScript and CSS")
+    for kind, reference in dict.fromkeys(assets.references):
+        path = urlsplit(urljoin(home, reference))
+        if (path.scheme or path.netloc or not re.fullmatch(r"/[A-Za-z0-9_./-]+", path.path)
+                or not path.path.startswith(("/assets/", home + "assets/"))):
+            raise ValueError(f"{kind} reference is not a local panel asset")
+        target = path.path + ("?" + path.query if path.query else "")
+        body = fetch(target, f"{kind} asset", types[kind], 512).removeprefix(b"\xef\xbb\xbf").lstrip()
+        if not body or body.startswith(b"<"):
+            raise ValueError(f"{kind} asset is empty or contains HTML")
+except (OSError, http.client.HTTPException):
+    sys.exit("ERROR: Panel frontend check failed: loopback request failed.")
+except ValueError as error:
+    sys.exit(f"ERROR: Panel frontend check failed: {error}.")
+print("Panel homepage and referenced JavaScript/CSS passed.")
+PY_FRONTEND_CHECK
+    run_cli_function report_runtime_state
     return 1
   fi
 }
@@ -1357,6 +1442,53 @@ PY
       bash "$APP_DIR/deploy/agent-install.sh"
     )
   fi
+}
+
+prepare_fast_upgrade_package_permissions() {
+  if [[ "$INSTALL_MODE" != fast || "$PREVIOUS_MODE" != fast || "$FRESH_INSTALL" == true ]]; then
+    return 0
+  fi
+
+  python3 -I - "$SRC_DIR" "$APP_DIR" <<'PY_FAST_UPGRADE_DIRS'
+import os
+import stat
+import sys
+from pathlib import Path
+
+source, installed = map(Path, sys.argv[1:])
+acl_names = {"system.posix_acl_access", "system.posix_acl_default"}
+paths = (".", "frontend", "frontend/dist", "frontend/dist/assets")
+unsupported_mode = stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX | stat.S_IWGRP | stat.S_IWOTH
+
+try:
+    if any(not path.is_absolute() or path.resolve(strict=True) != path for path in (source, installed)):
+        raise ValueError("package and installation roots must be absolute, non-symlink paths")
+    if source == installed or source in installed.parents or installed in source.parents:
+        raise ValueError("package and installation paths overlap")
+
+    pending = []
+    for relative in paths:
+        current = installed / relative
+        staged = source / relative
+        saved, candidate = current.lstat(), staged.lstat()
+        for path, info in ((current, saved), (staged, candidate)):
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+                raise ValueError(f"{relative}: expected an installer-owned directory, not a link")
+            if acl_names.intersection(os.listxattr(path, follow_symlinks=False)):
+                raise ValueError(f"{relative}: ACLs require separate permission verification")
+        mode = stat.S_IMODE(saved.st_mode)
+        if not mode & stat.S_IXOTH or mode & unsupported_mode:
+            raise ValueError(f"{relative}: existing mode is outside the standard static panel layout")
+        pending.append((staged, candidate, saved, mode))
+
+    # rsync -a copies the package directory attributes, including the application root.
+    for staged, candidate, saved, mode in pending:
+        if candidate.st_gid != saved.st_gid:
+            os.chown(staged, saved.st_uid, saved.st_gid, follow_symlinks=False)
+        os.chmod(staged, mode)
+except (OSError, ValueError, RuntimeError) as error:
+    raise SystemExit(f"ERROR: Cannot preserve existing fast panel directory permissions: {error}")
+PY_FAST_UPGRADE_DIRS
 }
 
 copy_package_files() {
@@ -1516,6 +1648,7 @@ main() {
   fi
   preflight_runtime_ownership
   preflight_host_nginx
+  prepare_fast_upgrade_package_permissions
   installer_backup_existing
   cleanup_old_runtime
 

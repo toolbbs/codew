@@ -6,15 +6,14 @@ export NEEDRESTART_MODE="${NEEDRESTART_MODE:-a}"
 export NEEDRESTART_SUSPEND="${NEEDRESTART_SUSPEND:-1}"
 
 APP_NAME="codew"
+STABLE_MANIFEST_URL="https://raw.githubusercontent.com/toolbbs/codew/main/version.json"
 MANIFEST_URL="${CODEW_UPDATE_MANIFEST_URL:-}"
-WORK_DIR="$(mktemp -d)"
 START_TS="$(date +%s)"
 APT_UPDATED=false
 
 cleanup() {
   rm -rf "${WORK_DIR}"
 }
-trap cleanup EXIT
 
 log() {
   printf '[%s] %s\n' "${APP_NAME}" "$*"
@@ -23,6 +22,16 @@ log() {
 die() {
   printf '[%s] ERROR: %s\n' "${APP_NAME}" "$*" >&2
   exit 1
+}
+
+select_manifest() {
+  if (( $# > 0 )); then
+    [[ $# -eq 1 && "$1" == --stable ]] || die "用法：bash install.sh --stable，或设置 CODEW_UPDATE_MANIFEST_URL 后不带参数执行"
+    [[ ! -v CODEW_UPDATE_MANIFEST_URL ]] || die "--stable 与 CODEW_UPDATE_MANIFEST_URL 不能同时使用"
+    MANIFEST_URL="${STABLE_MANIFEST_URL}"
+  else
+    [[ -n "${MANIFEST_URL}" ]] || die "请使用 --stable 或显式设置 CODEW_UPDATE_MANIFEST_URL；不会自动选择清单"
+  fi
 }
 
 elapsed() {
@@ -222,9 +231,11 @@ print_finish_info() {
 }
 
 main() {
+  select_manifest "$@"
   require_root
   detect_os
-  [[ -n "${MANIFEST_URL}" ]] || die "请显式设置 CODEW_UPDATE_MANIFEST_URL；不会使用旧仓库或默认清单"
+  WORK_DIR="$(mktemp -d)"
+  trap cleanup EXIT
   install_dependencies
   check_manifest || die "CODEW_UPDATE_MANIFEST_URL 必须是无凭据的 HTTPS 地址"
   fetch_manifest
