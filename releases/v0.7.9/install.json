@@ -1,0 +1,8 @@
+{
+  "latest": "0.7.9-stable-engineering",
+  "version": "0.7.9",
+  "codename": "stable-engineering",
+  "package": "codew-v0.7.9-stable-engineering.zip",
+  "download_url": "https://github.com/toolbbs/codew/releases/download/v0.7.9/codew-v0.7.9-stable-engineering.zip",
+  "sha256": "7b8b9eac11cf1616d7688cb4f930ecc5f0d4710edc2b0a02d713e835f7922268"
+}

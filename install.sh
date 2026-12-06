@@ -6,15 +6,20 @@ export NEEDRESTART_MODE="${NEEDRESTART_MODE:-a}"
 export NEEDRESTART_SUSPEND="${NEEDRESTART_SUSPEND:-1}"
 
 APP_NAME="codew"
+STABLE_MANIFEST_URL="https://raw.githubusercontent.com/toolbbs/codew/main/version.json"
+FRESH_TAG="v0.7.9"
+FRESH_PACKAGE="codew-${FRESH_TAG}-stable-engineering.zip"
+FRESH_MANIFEST_URL="https://raw.githubusercontent.com/toolbbs/codew/${FRESH_TAG}/releases/${FRESH_TAG}/install.json"
+FRESH_DOWNLOAD_URL="https://github.com/toolbbs/codew/releases/download/${FRESH_TAG}/${FRESH_PACKAGE}"
+FRESH_LOCK_FILE="/run/codew-fresh-install.lock"
 MANIFEST_URL="${CODEW_UPDATE_MANIFEST_URL:-}"
-WORK_DIR="$(mktemp -d)"
+FRESH_ONLY=false
 START_TS="$(date +%s)"
 APT_UPDATED=false
 
 cleanup() {
   rm -rf "${WORK_DIR}"
 }
-trap cleanup EXIT
 
 log() {
   printf '[%s] %s\n' "${APP_NAME}" "$*"
@@ -23,6 +28,21 @@ log() {
 die() {
   printf '[%s] ERROR: %s\n' "${APP_NAME}" "$*" >&2
   exit 1
+}
+
+select_manifest() {
+  if (( $# > 0 )); then
+    [[ $# -eq 1 && ( "$1" == --stable || "$1" == --fresh ) ]] || die "用法：bash install.sh --fresh 或 --stable，或设置 CODEW_UPDATE_MANIFEST_URL 后不带参数执行"
+    [[ ! -v CODEW_UPDATE_MANIFEST_URL ]] || die "$1 与 CODEW_UPDATE_MANIFEST_URL 不能同时使用"
+    if [[ "$1" == --fresh ]]; then
+      FRESH_ONLY=true
+      MANIFEST_URL="${FRESH_MANIFEST_URL}"
+    else
+      MANIFEST_URL="${STABLE_MANIFEST_URL}"
+    fi
+  else
+    [[ -n "${MANIFEST_URL}" ]] || die "请使用 --fresh、--stable 或显式设置 CODEW_UPDATE_MANIFEST_URL；不会自动选择清单"
+  fi
 }
 
 elapsed() {
@@ -49,6 +69,9 @@ detect_os() {
   . /etc/os-release
   OS_ID="${ID:-unknown}"
   OS_VERSION="${VERSION_ID:-unknown}"
+  if [[ "${FRESH_ONLY}" == true && "${OS_ID}:${OS_VERSION}" != ubuntu:22.04 ]]; then
+    die "--fresh 仅支持 Ubuntu 22.04 LTS amd64"
+  fi
   case "${OS_ID}:${OS_VERSION}" in
     ubuntu:22.04|debian:12)
       log "系统检测通过：${PRETTY_NAME:-${OS_ID} ${OS_VERSION}}"
@@ -60,6 +83,65 @@ detect_os() {
       die "当前系统为 ${PRETTY_NAME:-${OS_ID} ${OS_VERSION}}，请优先使用 Ubuntu 22.04 / Debian 12"
       ;;
   esac
+}
+
+validate_fresh_options() {
+  local key
+  # The bundled Agent installer accepts both bare and CODEW_ names.
+  for key in APP_DIR CONFIG_DIR CODEW_DB_PATH \
+    PANEL_BASE CODEW_PANEL_BASE SERVER_ID CODEW_SERVER_ID AGENT_TOKEN CODEW_AGENT_TOKEN \
+    XRAY_CONFIG CODEW_XRAY_CONFIG XRAY_TEST_CMD CODEW_XRAY_TEST_CMD \
+    XRAY_RELOAD_CMD CODEW_XRAY_RELOAD_CMD; do
+    [[ ! -v "$key" ]] || die "--fresh 不接受已有部署路径或运行配置覆盖：$key"
+  done
+  for key in AUTO_AGENT INSTALL_XRAY SETUP_XRAY_SERVICE APPLY_CONFIG CODEW_APPLY_CONFIG; do
+    if [[ -v "$key" && "${!key}" != true ]]; then
+      die "--fresh 要求安装 Agent、Xray 并下发配置，不能关闭：$key"
+    fi
+  done
+  case "${CODEW_SKIP_XRAY_INSTALL-0}" in
+    0|false) ;;
+    *) die "--fresh 不允许跳过 Xray 安装：CODEW_SKIP_XRAY_INSTALL" ;;
+  esac
+}
+
+require_clean_host() {
+  local init unit_entries path
+  local -a paths=(
+    /opt/codew /etc/codew /usr/local/bin/codew /usr/local/bin/codew-agent /usr/local/bin/codew-netopt
+    /etc/sysctl.d/99-codew-bbr.conf
+    /opt/zxy-panel /etc/zxy-panel /usr/local/bin/zxy-panel /usr/local/bin/zxy-agent /usr/local/bin/zxy-netopt
+    /etc/nginx /usr/sbin/nginx /usr/local/sbin/nginx /usr/local/bin/nginx
+    /etc/xray /usr/local/etc/xray /usr/bin/xray /usr/local/bin/xray
+  )
+  local -a units=(
+    codew-api.service codew-agent.service zxy-panel.service zxy-panel-api.service zxy-agent.service
+    nginx.service xray.service
+  )
+
+  init="$(ps -p 1 -o comm=)" || die "无法确认系统启动方式"
+  [[ "$init" == systemd ]] || die "--fresh 需要 systemd 作为 PID 1"
+  for path in "${paths[@]}"; do
+    [[ ! -e "$path" && ! -L "$path" ]] || die "--fresh 发现已有安装路径：$path"
+  done
+  unit_entries="$(systemctl list-unit-files --no-legend --no-pager "${units[@]}")" || die "无法确认已有服务文件"
+  [[ -z "$unit_entries" ]] || die "--fresh 发现已有服务文件，请使用干净主机"
+  unit_entries="$(systemctl list-units --all --type=service --plain --no-legend --no-pager "${units[@]}")" || die "无法确认已加载的服务"
+  [[ -z "$unit_entries" ]] || die "--fresh 发现已加载的服务，请使用干净主机"
+}
+
+lock_fresh_install() {
+  local lock_fd saved_umask
+  command -v flock >/dev/null 2>&1 || die "--fresh 需要 flock 以防止重复安装"
+  if [[ -L "$FRESH_LOCK_FILE" || ( -e "$FRESH_LOCK_FILE" && ( ! -f "$FRESH_LOCK_FILE" || ! -O "$FRESH_LOCK_FILE" ) ) ]]; then
+    die "--fresh 安装锁路径不安全，未继续安装"
+  fi
+  saved_umask="$(umask)"
+  umask 077
+  # Keep the inode in place; the descriptor holds the lock until the installer exits.
+  exec {lock_fd}>>"$FRESH_LOCK_FILE" || die "无法打开 --fresh 安装锁"
+  umask "$saved_umask"
+  flock -n "$lock_fd" || die "同机已有 --fresh 安装，或无法取得安装锁"
 }
 
 apt_update_once() {
@@ -158,6 +240,10 @@ fetch_manifest() {
   PACKAGE_NAME="${fields[0]}"
   DOWNLOAD_URL="${fields[1]}"
   SHA256="${fields[2]}"
+  if [[ "${FRESH_ONLY}" == true ]]; then
+    [[ "$PACKAGE_NAME" == "$FRESH_PACKAGE" && "$DOWNLOAD_URL" == "$FRESH_DOWNLOAD_URL" ]] ||
+      die "新装清单未指向固定的 Codew ${FRESH_TAG} 正式安装包"
+  fi
 }
 
 download_release() {
@@ -214,7 +300,7 @@ PY_ZIP
 
 run_deploy_install() {
   log "执行部署脚本"
-  (cd "${RELEASE_DIR}" && CODEW_UPDATE_MANIFEST_URL="${MANIFEST_URL}" bash deploy/install.sh)
+  (cd "${RELEASE_DIR}" && CODEW_UPDATE_MANIFEST_URL="${DEPLOY_MANIFEST_URL}" bash deploy/install.sh)
 }
 
 print_finish_info() {
@@ -222,14 +308,29 @@ print_finish_info() {
 }
 
 main() {
+  select_manifest "$@"
   require_root
   detect_os
-  [[ -n "${MANIFEST_URL}" ]] || die "请显式设置 CODEW_UPDATE_MANIFEST_URL；不会使用旧仓库或默认清单"
+  DEPLOY_MANIFEST_URL="${MANIFEST_URL}"
+  if [[ "${FRESH_ONLY}" == true ]]; then
+    validate_fresh_options
+    require_clean_host
+    lock_fresh_install
+    # The pinned manifest selects the ZIP, not the installed panel's update channel.
+    DEPLOY_MANIFEST_URL="${STABLE_MANIFEST_URL}"
+    export CODEW_INSTALL_MODE=fast FRESH_INSTALL=false
+    umask 022
+  fi
+  WORK_DIR="$(mktemp -d)"
+  trap cleanup EXIT
   install_dependencies
   check_manifest || die "CODEW_UPDATE_MANIFEST_URL 必须是无凭据的 HTTPS 地址"
   fetch_manifest
   download_release
   extract_release
+  if [[ "${FRESH_ONLY}" == true ]]; then
+    require_clean_host
+  fi
   run_deploy_install
   print_finish_info
 }

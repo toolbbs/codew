@@ -7,13 +7,13 @@ import test from 'node:test'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const text = path => readFileSync(join(root, path), 'utf8')
 
-test('page identity uses codew without changing the version', () => {
+test('page identity uses codew with the candidate version', () => {
   assert.match(text('frontend/index.html'), /<title>codew<\/title>/)
   assert.match(text('frontend/src/App.vue'), /class="brand">codew</)
   assert.match(text('frontend/src/App.vue'), /class="brand-mark">C</)
   assert.match(text('frontend/src/views/Login.vue'), /<h1>codew<\/h1>/)
-  assert.match(text('frontend/src/views/Dashboard.vue'), /codew V0\.7\.8/)
-  assert.equal(text('VERSION').trim(), '0.7.8-stable-engineering')
+  assert.match(text('frontend/src/views/Dashboard.vue'), /codew V0\.7\.9/)
+  assert.equal(text('VERSION').trim(), '0.7.9-stable-engineering')
 })
 
 test('authentication and router use the same isolated storage keys', () => {
@@ -52,7 +52,7 @@ test('frontend package metadata retains its existing dependency graph', () => {
   assert.equal(pkg.name, 'codew-frontend')
   assert.equal(lock.name, pkg.name)
   assert.equal(lock.packages[''].name, pkg.name)
-  assert.equal(pkg.version, '0.7.8')
+  assert.equal(pkg.version, '0.7.9')
   assert.equal(lock.version, pkg.version)
   assert.equal(lock.packages[''].version, pkg.version)
   assert.deepEqual(pkg.dependencies, lock.packages[''].dependencies)

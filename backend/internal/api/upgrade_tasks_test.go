@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -21,13 +22,133 @@ import (
 	"time"
 )
 
+const probeFixtureDiagnostic = "nginx: configuration file test is successful"
+
+func TestMain(m *testing.M) {
+	if len(os.Args) == 3 && os.Args[1] == "-c" && os.Getenv("CODEW_TEST_PROBE_JSON") != "" {
+		fmt.Fprintln(os.Stderr, probeFixtureDiagnostic)
+		fmt.Fprintln(os.Stdout, os.Getenv("CODEW_TEST_PROBE_JSON"))
+		if os.Getenv("CODEW_TEST_PROBE_FAIL") == "true" {
+			os.Exit(23)
+		}
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+func TestUpgradePrecheckSeparatesRuntimeDiagnostics(t *testing.T) {
+	// The test binary stands in for Bash; no host service or installer is run.
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	program, err := os.ReadFile(executable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binDir := t.TempDir()
+	name := "bash"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	if err := os.WriteFile(filepath.Join(binDir, name), program, 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("CODEW_UPDATE_MANIFEST_URL", "https://manifest.invalid/version.json")
+	for _, tc := range []struct {
+		name, stdoutSuffix string
+		processFails       bool
+		wrongPID           bool
+		wantOK             bool
+	}{
+		{name: "valid JSON with stderr", wantOK: true},
+		{name: "unexpected stdout", stdoutSuffix: "\n" + probeFixtureDiagnostic},
+		{name: "nonzero with valid JSON", processFails: true},
+		{name: "foreign API process", wrongPID: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newUpgradeManager()
+			m.root, m.cli = t.TempDir(), filepath.Join(t.TempDir(), "codew")
+			m.workRoot = filepath.Join(m.root, "work")
+			pid := strconv.Itoa(os.Getpid())
+			if tc.wrongPID {
+				pid = "0"
+			}
+			runtime := upgradeRuntime{AppDir: m.root, ConfigDir: m.root, Mode: "fast",
+				Version: panelVersion, PID: pid, APIPort: "8088", PanelPort: "9080", WebPath: "fixture"}
+			body, err := json.Marshal(runtime)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("CODEW_TEST_PROBE_JSON", string(body)+tc.stdoutSuffix)
+			t.Setenv("CODEW_TEST_PROBE_FAIL", strconv.FormatBool(tc.processFails))
+			if tc.processFails {
+				out, err := m.runtimeProbe(context.Background(), "bash", []string{"-c", ":"}, nil)
+				var exit *exec.ExitError
+				if !errors.As(err, &exit) || exit.ExitCode() != 23 ||
+					strings.TrimSpace(string(exit.Stderr)) != probeFixtureDiagnostic ||
+					strings.TrimSpace(string(out)) != string(body) {
+					t.Fatalf("subprocess failure lost its original exit code or diagnostics: %v", err)
+				}
+			}
+
+			diskCalls := 0
+			m.command = func(ctx context.Context, name string, args []string, input []byte) ([]byte, error) {
+				switch name {
+				case "bash":
+					return runUpgradeCommand(ctx, name, args, input)
+				case "df":
+					diskCalls++
+					return []byte("Filesystem 1024-blocks Used Available Capacity Mounted\nfixture 4194304 1024 4193280 1% /\n"), nil
+				default:
+					t.Fatalf("unexpected command: %s", name)
+					return nil, nil
+				}
+			}
+			w := httptest.NewRecorder()
+			m.precheck(w, httptest.NewRequest(http.MethodGet, "/", nil))
+			var result struct {
+				OK     bool `json:"ok"`
+				Checks []struct {
+					OK bool `json:"ok"`
+				} `json:"checks"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != http.StatusOK || len(result.Checks) != 4 {
+				t.Fatalf("invalid precheck response: HTTP %d %s", w.Code, w.Body.String())
+			}
+			if result.OK != tc.wantOK || result.Checks[0].OK != tc.wantOK || strings.Contains(w.Body.String(), probeFixtureDiagnostic) {
+				t.Fatalf("runtime check result differs: want ok=%t, response=%s", tc.wantOK, w.Body.String())
+			}
+			for i, check := range result.Checks[1:] {
+				if !check.OK {
+					t.Fatalf("unrelated precheck %d failed: %s", i+1, w.Body.String())
+				}
+			}
+			if !tc.wantOK {
+				w := httptest.NewRecorder()
+				m.create(w, httptest.NewRequest(http.MethodPost, "/", nil))
+				var reply map[string]json.RawMessage
+				if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || w.Code != http.StatusOK ||
+					string(reply["ok"]) != "false" || reply["task"] != nil || strings.Contains(w.Body.String(), probeFixtureDiagnostic) {
+					t.Fatalf("rejected probe leaked diagnostics or returned a task: HTTP %d %s", w.Code, w.Body.String())
+				}
+			}
+			entries, err := os.ReadDir(m.root)
+			if err != nil || len(entries) != 0 || diskCalls != 1 {
+				t.Fatalf("precheck or rejected request created artifacts or passed the runtime gate: entries=%v disk calls=%d err=%v", entries, diskCalls, err)
+			}
+		})
+	}
+}
+
 func upgradeTestManager(t *testing.T) upgradeManager {
 	t.Helper()
 	return upgradeManager{root: t.TempDir(), workRoot: filepath.Join(t.TempDir(), "work"), cli: filepath.Join(t.TempDir(), "codew")}
 }
 
 func upgradeTestTask(m upgradeManager) upgradeTaskState {
-	manifest := codewManifestFixture()
+	manifest := nextCodewManifestFixture()
 	id := "upgrade_20261117_120000_1111111111111111"
 	now := time.Now().UTC().Format(time.RFC3339)
 	return upgradeTaskState{ID: id, Status: "pending", Stage: "created", Message: "Synthetic pending task.",
@@ -94,7 +215,7 @@ func TestUpgradeTaskPathsAndManifestMustMatch(t *testing.T) {
 		func(s *upgradeTaskState) { s.ID = "../foreign" },
 		func(s *upgradeTaskState) { s.LogFile = filepath.Join(m.root, "foreign.log") },
 		func(s *upgradeTaskState) { s.WorkDir = filepath.Join(m.workRoot, "foreign") },
-		func(s *upgradeTaskState) { s.Package = "zxy-panel-v0.7.9-next.zip" },
+		func(s *upgradeTaskState) { s.Package = strings.Replace(s.Package, "codew-", "zxy-panel-", 1) },
 		func(s *upgradeTaskState) { s.TargetVersion = "0.7.99-other" },
 		func(s *upgradeTaskState) { s.SHA256 = strings.Repeat("b", 64) },
 	} {
@@ -170,7 +291,7 @@ func TestUpgradeStateProgramFixture(t *testing.T) {
 		}
 		m := upgradeManager{root: "/opt/codew", workRoot: "/root/codew-upgrades", cli: "/usr/local/bin/codew"}
 		info := upgradeRuntime{AppDir: m.root, ConfigDir: "/etc/codew", Mode: "fast", Version: panelVersion, PID: "777", APIPort: "18088", PanelPort: "49321", WebPath: "fixturebase"}
-		manifest := codewManifestFixture()
+		manifest := nextCodewManifestFixture()
 		if input := os.Getenv("CODEW_UPGRADE_RUNNER_INPUT"); input != "" {
 			fixture, err := readUpgradeRunnerFixture(input)
 			if err != nil {
@@ -672,6 +793,7 @@ func installUpgradeHostFake(t *testing.T, m *upgradeManager, mode string) *upgra
 			return nil, errors.New("unexpected host action")
 		}
 	}
+	m.runtimeProbe = m.command
 	return host
 }
 
@@ -686,10 +808,9 @@ func TestUpgradeGETsAreReadOnlyAndCannotRecoverSuccess(t *testing.T) {
 	s := upgradeTestTask(m)
 	s.Status = "running"
 	s.UpdatedAt = time.Now().Add(-20 * time.Minute).UTC().Format(time.RFC3339)
-	s.Manifest.Version = "0.7.8"
+	s.Manifest.Version, s.Manifest.Codename, _ = strings.Cut(panelVersion, "-")
 	s.Manifest.Latest = panelVersion
-	s.Manifest.Codename = "stable-engineering"
-	s.Manifest.Package = "codew-v0.7.8-stable-engineering.zip"
+	s.Manifest.Package = "codew-v" + panelVersion + ".zip"
 	s.Manifest.DownloadURL = "https://release.invalid/" + s.Manifest.Package
 	s.Package = s.Manifest.Package
 	s.DownloadURL = s.Manifest.DownloadURL
@@ -744,7 +865,7 @@ func TestUpgradeGETDistinguishesCorruptAndUnconfirmedState(t *testing.T) {
 func TestUpgradeCreateNeverOverwritesFastRunnerResult(t *testing.T) {
 	m := upgradeTestManager(t)
 	host := installUpgradeHostFake(t, &m, "fast-finish")
-	body, err := json.Marshal(codewManifestFixture())
+	body, err := json.Marshal(nextCodewManifestFixture())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -769,7 +890,7 @@ func TestUpgradeCreateNeverOverwritesFastRunnerResult(t *testing.T) {
 func TestUpgradeLaunchUnconfirmedDoesNotRetryOrClaimFailure(t *testing.T) {
 	m := upgradeTestManager(t)
 	host := installUpgradeHostFake(t, &m, "start-unknown")
-	body, err := json.Marshal(codewManifestFixture())
+	body, err := json.Marshal(nextCodewManifestFixture())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -796,7 +917,7 @@ func TestUpgradeReserveAndPrepareFailuresNeverLaunch(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			m := upgradeTestManager(t)
 			host := installUpgradeHostFake(t, &m, mode)
-			body, err := json.Marshal(codewManifestFixture())
+			body, err := json.Marshal(nextCodewManifestFixture())
 			if err != nil {
 				t.Fatal(err)
 			}

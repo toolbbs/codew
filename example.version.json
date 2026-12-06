@@ -1,9 +1,9 @@
 {
-  "latest": "0.7.8-stable-engineering",
-  "version": "0.7.8",
+  "latest": "0.7.9-stable-engineering",
+  "version": "0.7.9",
   "codename": "stable-engineering",
-  "package": "codew-v0.7.8-stable-engineering.zip",
-  "download_url": "https://releases.invalid/releases/download/v0.7.8/codew-v0.7.8-stable-engineering.zip",
+  "package": "codew-v0.7.9-stable-engineering.zip",
+  "download_url": "https://releases.invalid/releases/download/v0.7.9/codew-v0.7.9-stable-engineering.zip",
   "sha256": "REPLACE_WITH_SHA256_AFTER_ZIP_BUILD",
   "changelog": [
     "以 VERSION 为源码版本基准，统一前端、后端、Agent 与安装版本",

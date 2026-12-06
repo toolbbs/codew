@@ -4,10 +4,10 @@ codew 是一个面向跨境业务网络节点管理的控制台，用于统一�
 
 ## 当前版本
 
-- 源码开发版本：`0.7.8-stable-engineering`
-- 已发布版本：`0.7.8-stable-engineering`（Codew 首版），见 [GitHub Release v0.7.8](https://github.com/toolbbs/codew/releases/tag/v0.7.8)。
-- 首版仅支持 **Ubuntu 22.04 LTS、x86_64（amd64）、fast/systemd 全新安装**。本地 ZIP 安装和重启，以及使用预发布测试清单的在线安装和客户端联网已通过真机验证。
-- 在线升级、旧 ZXY Panel 原地迁移、Debian、Docker、其他架构和跨模式切换不在本次验收范围内。下方旧品牌发布记录仅供历史参考。
+- 源码开发版本：`0.7.9-stable-engineering`
+- 已发布版本：`0.7.8-stable-engineering`，见 [GitHub Release v0.7.8](https://github.com/toolbbs/codew/releases/tag/v0.7.8)。正式更新清单继续指向 v0.7.8。
+- v0.7.9 候选仅面向 **Ubuntu 22.04 LTS、x86_64（amd64）、fast/systemd 全新安装**。使用独立测试清单的在线安装、面板登录、节点与客户创建、客户端联网及重启恢复已通过真机验证。
+- 正式 v0.7.8 直接托管升级、旧 ZXY Panel 原地迁移、Debian、Docker、其他架构和跨模式切换不在 v0.7.9 发布支持范围内。下方旧品牌发布记录仅供历史参考。
 
 ## 功能列表
 
@@ -29,6 +29,8 @@ codew 是一个面向跨境业务网络节点管理的控制台，用于统一�
 
 ## 一键安装
 
+### v0.7.8 正式入口
+
 只在未安装过 Codew 或 ZXY Panel 的 Ubuntu 22.04 x86_64 服务器上执行。先创建整机快照，再以 root 身份在 SSH 终端整段粘贴。命令会校验固定版本的安装脚本，通过正式清单下载并校验 ZIP，安装缺少的依赖并启动服务。
 
 ```bash
@@ -41,21 +43,31 @@ CODEW_INSTALL_MODE=fast FRESH_INSTALL=false \
   bash "$f"
 ```
 
-安装完成后请更换管理员密码。不要公开包含密码、Token、完整面板入口或节点链接的安装日志。如果安装报错，先保留脱敏日志，不要直接重复执行。
+### 短命令：v0.7.9 全新安装（待发布）
+
+**仅在 v0.7.9 Release 上线且公开入口验收通过后使用。** 请在干净的 Ubuntu 22.04 amd64 systemd 服务器上先创建整机快照，确认已有 `curl`，再以 root 在 SSH 终端执行。入口识别到已有的 Codew、ZXY Panel、Nginx 或 Xray 会停止，不用于升级或覆盖安装。
+
+```bash
+(f=$(mktemp) && trap 'rm -f -- "$f"' EXIT && curl -fsSL --proto '=https' --proto-redir '=https' -o "$f" 'https://raw.githubusercontent.com/toolbbs/codew/v0.7.9/install.sh' && bash "$f" --fresh)
+```
+
+命令先完整下载入口脚本再执行。入口脚本来自 v0.7.9 标签，不单独校验脚本 SHA256；它读取[本版专用安装清单](releases/v0.7.9/install.json)，校验固定 ZIP 的 SHA256 并执行 ZIP 预检。装好后，面板仍使用正式更新清单。正式清单继续指向 v0.7.8，`--stable` 不用于安装 v0.7.9。
+
+v0.7.9 安装后检查 `codew doctor` 显示目标版本与 `PASS`，再实际登录面板并验证客户端连通。安装完成后请更换管理员密码。不要公开包含密码、Token、完整面板入口或节点链接的安装日志。如果安装报错，先保留脱敏日志，不要直接重复执行。
 
 ## 升级与迁移
 
-首版未验收在线升级或旧品牌迁移。以下命令仅检查更新并在存在可升级版本时输出供审核的命令，不会直接执行安装：
+本轮不向 v0.7.8 用户推送 v0.7.9。原样正式 v0.7.8 的后台预检会阻止直接托管升级；使用测试专用过渡 API 后的托管升级、重启、旧客户端联网和整机快照回滚已在独立测试机通过，但不等同于原样正式版支持在线升级。不要在现有机器上套用新装命令或用本版安装器覆盖旧 ZXY Panel。
+
+以下命令仅检查更新并在存在可升级版本时输出供审核的命令，不会直接执行安装：
 
 ```bash
 codew update
 ```
 
-不要用本版安装器覆盖旧 ZXY Panel，也不要把找到更新视为升级已通过验收。
-
 ## 已知问题
 
-安装日志偶尔会在 BBR 实际开启时误报未开启。请以 `codew-netopt bbr-status` 的实际状态为准；显示 `Enabled: true` 时不需要重复开启或重装。
+v0.7.8 安装日志偶尔会在 BBR 实际开启时误报未开启。请以 `codew-netopt bbr-status` 的实际状态为准；显示 `Enabled: true` 时不需要重复开启或重装。v0.7.9 修正状态判断，未更改 BBR 启停逻辑。
 
 ## 常用命令
 
@@ -128,6 +140,8 @@ Clash Verge 首页显示的“来源：服务器IP:面板端口”是订阅源�
 
 预发布的 `version-test.json` 只供测试，不是正式入口。本地候选使用独立的 `version.fast.json` 和 `SHA256SUMS`；ZIP 不内置正式清单。
 
+v0.7.9 拟复用已验收的原始 ZIP，不重打包。包内 README 和根安装器保留构建时的版本；新装短命令从 v0.7.9 标签下载入口，包内根安装器没有 `--fresh`。发布 ZIP 不等于启用正式更新清单。
+
 开发状态检查（默认模式）验证源码版本和示例清单，未发布时无需根目录 `version.json`。正式清单存在时仍会检查其格式、包名、下载地址和 SHA256 字段：
 
 ```bash
@@ -145,8 +159,8 @@ bash scripts/build-fast-release.sh
 复核候选时必须显式指定候选清单和 ZIP，即使正式清单尚未发布也会检查实际 ZIP 的 SHA256：
 
 ```bash
-node scripts/check-version-consistency.mjs --mode release --manifest dist-release/version.fast.json --package dist-release/codew-v0.7.8-stable-engineering.zip
-node scripts/test-fast-release-package.mjs dist-release/codew-v0.7.8-stable-engineering.zip
+node scripts/check-version-consistency.mjs --mode release --manifest dist-release/version.fast.json --package dist-release/codew-v0.7.9-stable-engineering.zip
+node scripts/test-fast-release-package.mjs dist-release/codew-v0.7.9-stable-engineering.zip
 ```
 
 构建脚本默认读取 `VERSION`，显式版本参数必须与源码相符。历史 CHANGELOG、旧发布目录、持久化版本元数据和未重新构建的产物不属于源码版本检查范围。候选检查通过不代表完成服务器安装、Agent 或 Xray 真机验收。

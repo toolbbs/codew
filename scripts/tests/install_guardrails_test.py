@@ -1,5 +1,6 @@
 """Isolated installer guardrails. No full install or real system command is run."""
 import hashlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ import shutil
 import shlex
 import subprocess
 import tempfile
+from threading import Thread
 import unittest
 
 REPO = Path(__file__).resolve().parents[2]
@@ -412,6 +414,71 @@ export -f id sysctl modprobe
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.trace.read_text(), "")
 
+    def check_default_bbr(self, payload, expected, diagnostic="", exit_code=0):
+        before = self.snapshot()
+        trace = self.trace.read_text()
+        result = self.ok("install", 'enable_default_bbr; echo "install continues"',
+                         updates={"BBR_TEST_OUTPUT": payload, "BBR_TEST_DIAGNOSTIC": diagnostic,
+                                  "BBR_TEST_EXIT": str(exit_code)},
+                         setup=r'''
+codew-netopt() {
+  printf 'codew-netopt %s %s\n' "$CODEW_BBR_AUTO_ENABLE" "$*" >> "$TRACE"
+  printf '%s\n' "$BBR_TEST_OUTPUT"
+  if [[ -n "$BBR_TEST_DIAGNOSTIC" ]]; then printf '%s\n' "$BBR_TEST_DIAGNOSTIC" >&2; fi
+  return "$BBR_TEST_EXIT"
+}
+''')
+        self.assertEqual(result.stdout.splitlines()[-2:], [expected, "install continues"])
+        self.assertIn(payload + "\n", result.stdout)
+        self.assertEqual(result.stderr, diagnostic + "\n" if diagnostic else "")
+        self.assertEqual(self.trace.read_text(), trace + "codew-netopt true --json enable-bbr\n")
+        self.assertEqual(self.snapshot(), before)
+
+    def test_codew_default_bbr_reports_enabled_json(self):
+        for payload, diagnostic in (
+            ('{"supported":true,"enabled":true}', ""),
+            ('{"supported": true, "enabled": true}', "synthetic helper diagnostic"),
+        ):
+            with self.subTest(payload=payload):
+                self.check_default_bbr(payload, "BBR network optimization enabled.", diagnostic)
+
+    def test_codew_default_bbr_reports_disabled_or_unsupported_json(self):
+        for payload in (
+            '{"supported":true,"enabled":false}',
+            '{"supported":false,"enabled":false}',
+            '{"supported":true,"enabled":false,"message":"BBR remains disabled by the administrator"}',
+        ):
+            with self.subTest(payload=payload):
+                self.check_default_bbr(payload,
+                                       "BBR is unsupported or remains disabled; panel installation continues normally.")
+
+    def test_codew_default_bbr_reports_unverified_status(self):
+        for payload in (
+            '{ "enabled": true', '{}', '[]', '{"enabled":"true"}',
+            '{"enabled":1}', '{"enabled":null}', "",
+        ):
+            with self.subTest(payload=payload):
+                self.check_default_bbr(payload, "BBR status could not be verified; panel installation continues normally.")
+
+    def test_codew_default_bbr_reports_helper_failure_despite_enabled_json(self):
+        self.check_default_bbr('{"enabled":true}',
+                               "BBR enable attempt failed; panel installation continues normally.",
+                               diagnostic="synthetic enable failure", exit_code=1)
+
+    def test_codew_default_bbr_skips_when_disabled_or_missing_helper(self):
+        before = self.snapshot()
+        command = 'enable_default_bbr; echo "install continues"'
+        disabled = self.ok("install", command, updates={"CODEW_BBR_AUTO_ENABLE": "false"}, setup=r'''
+codew-netopt() { printf 'forbidden-codew-netopt\n' >> "$TRACE"; return 99; }
+''')
+        self.assertEqual(disabled.stdout.splitlines(),
+                         ["BBR auto-enable is disabled by CODEW_BBR_AUTO_ENABLE.", "install continues"])
+        missing = self.ok("install", command)
+        self.assertEqual(missing.stdout.splitlines(),
+                         ["BBR helper is unavailable; skip without affecting panel installation.", "install continues"])
+        self.assertEqual(self.trace.read_text(), "")
+        self.assertEqual(self.snapshot(), before)
+
     def test_codew_backup_format_matches_fresh_install_validator(self):
         cli = (REPO / "scripts/codew").read_text(encoding="utf-8")
         installer = (REPO / "deploy/install.sh").read_text(encoding="utf-8")
@@ -514,6 +581,206 @@ export -f id sysctl modprobe
                     for rel, state in before.items(): self.assertEqual(current[rel], state)
                     self.assertEqual((self.app / "VERSION").read_text(), "synthetic-package")
                     (self.app / "VERSION").unlink()
+
+    def fast_permission_dirs(self):
+        paths = (".", "frontend", "frontend/dist", "frontend/dist/assets")
+        for relative, mode in zip(paths, (0o711, 0o755, 0o751, 0o755)):
+            for base, directory_mode in ((self.app, mode), (self.source, 0o700)):
+                path = base / relative
+                path.mkdir(exist_ok=True)
+                path.chmod(directory_mode)
+        return paths
+
+    @staticmethod
+    def permission_snapshot(base, paths):
+        entries = ((relative, (base / relative).lstat()) for relative in paths)
+        return {relative: (info.st_mode, info.st_uid, info.st_gid)
+                for relative, info in entries}
+
+    def test_upgrade_permissions_preserve_existing_dirs_and_private_files(self):
+        paths = self.fast_permission_dirs()
+        actual_rsync = shutil.which("rsync")
+        self.assertIsNotNone(actual_rsync, "Required existing rsync for legacy upgrade fixture")
+        (self.bin / "rsync").symlink_to(actual_rsync)
+        private = (".env", "data/codew.json", "backups/pre-upgrade.tar.gz",
+                   "logs/upgrade.log", "custom/external.json")
+        for relative in private:
+            for root, body in ((self.app, b"protected original"), (self.source, b"must not overwrite")):
+                file = root / relative
+                if file.parent != root:
+                    file.parent.mkdir(mode=0o700, exist_ok=True)
+                file.write_bytes(body)
+                file.chmod(0o600)
+        dirs_before = self.permission_snapshot(self.app, paths)
+        private_paths = (*private, "data", "backups", "logs", "custom")
+        private_attrs = self.permission_snapshot(self.app, private_paths)
+        before = self.snapshot()
+        (self.source / "frontend/dist/index.html").write_bytes(b"candidate homepage")
+        self.ok("install", 'umask 077; INSTALL_MODE=fast; PREVIOUS_MODE=fast; '
+                'DB_PATH="$APP_DIR/custom/external.json"; prepare_fast_upgrade_package_permissions; copy_package_files')
+        self.assertEqual(self.permission_snapshot(self.app, paths), dirs_before)
+        self.assertEqual(self.permission_snapshot(self.app, private_paths), private_attrs)
+        self.assertEqual(self.permission_snapshot(self.source, paths), dirs_before)
+        current = self.snapshot()
+        for relative, metadata in before.items():
+            self.assertEqual(current[relative], metadata)
+        self.assertEqual((self.app / "frontend/dist/index.html").read_bytes(), b"candidate homepage")
+        self.assertEqual(self.trace.read_text(), "")
+
+    def test_upgrade_permissions_reject_missing_or_linked_paths_before_copying_modes(self):
+        paths = self.fast_permission_dirs()
+        old_layout = self.permission_snapshot(self.app, paths)
+        source_parents = self.permission_snapshot(self.source, paths[:-1])
+        asset_dir = self.source / paths[-1]
+        asset_dir.rmdir()
+        foreign = self.root / "foreign"
+        foreign.mkdir(mode=0o700)
+        command = 'INSTALL_MODE=fast; PREVIOUS_MODE=fast; prepare_fast_upgrade_package_permissions'
+        self.assertIn("Cannot preserve existing fast panel directory permissions", self.bad("install", command).stderr)
+        self.assertEqual(self.permission_snapshot(self.source, paths[:-1]), source_parents)
+        asset_dir.symlink_to(foreign, target_is_directory=True)
+        self.assertIn("expected an installer-owned directory, not a link", self.bad("install", command).stderr)
+        self.assertEqual(self.permission_snapshot(self.source, paths[:-1]), source_parents)
+        self.assertEqual(self.permission_snapshot(self.app, paths), old_layout)
+        self.assertEqual(foreign.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(self.trace.read_text(), "")
+
+    def test_upgrade_permissions_rejects_unsafe_old_mode_without_widening(self):
+        paths = self.fast_permission_dirs()
+        (self.app / paths[-1]).chmod(0o700)
+        source_modes = self.permission_snapshot(self.source, paths)
+        installed_modes = self.permission_snapshot(self.app, paths)
+        result = self.bad("install", 'INSTALL_MODE=fast; PREVIOUS_MODE=fast; prepare_fast_upgrade_package_permissions')
+        self.assertIn("existing mode is outside the standard static panel layout", result.stderr)
+        self.assertEqual(self.permission_snapshot(self.source, paths), source_modes)
+        self.assertEqual(self.permission_snapshot(self.app, paths), installed_modes)
+        self.assertEqual(self.trace.read_text(), "")
+
+    def test_upgrade_permissions_rejects_source_inside_installation(self):
+        paths = self.fast_permission_dirs()
+        installed_modes = self.permission_snapshot(self.app, paths)
+        result = self.bad("install", 'INSTALL_MODE=fast; PREVIOUS_MODE=fast; SRC_DIR="$APP_DIR/frontend"; '
+                          'prepare_fast_upgrade_package_permissions')
+        self.assertIn("package and installation paths overlap", result.stderr)
+        self.assertEqual(self.permission_snapshot(self.app, paths), installed_modes)
+
+    def test_upgrade_permissions_skips_fresh_and_docker_paths(self):
+        source = self.permission_snapshot(self.source, (".",))
+        for context in ("INSTALL_MODE=fast; PREVIOUS_MODE=;",
+                        "INSTALL_MODE=docker; PREVIOUS_MODE=docker;",
+                        "INSTALL_MODE=fast; PREVIOUS_MODE=fast; FRESH_INSTALL=true;"):
+            with self.subTest(context=context):
+                self.ok("install", context + ' prepare_fast_upgrade_package_permissions')
+                self.assertEqual(self.permission_snapshot(self.source, (".",)), source)
+        self.assertEqual(self.trace.read_text(), "")
+
+    def test_upgrade_permissions_precedes_backup_and_stopping_runtime(self):
+        main = self.libs["install"].read_text(encoding="utf-8").split("\nmain() {", 1)[1]
+        position = main.index("\n  prepare_fast_upgrade_package_permissions\n")
+        self.assertLess(main.index("\n  preflight_host_nginx\n"), position)
+        for action in ("installer_backup_existing", "cleanup_old_runtime", "copy_package_files"):
+            self.assertLess(position, main.index(f"\n  {action}\n"))
+
+    def check_frontend(self, routes, expected_requests, error=None, doctor_exit=0):
+        requests = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append(self.path)
+                status, media, body = routes.get(self.path, (404, "text/html", b"<html>Missing</html>"))
+                self.send_response(status)
+                self.send_header("Content-Type", media)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *_):
+                pass
+
+        before = self.snapshot()
+        trace = self.trace.read_text()
+        with HTTPServer(("127.0.0.1", 0), Handler) as server:
+            worker = Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+            worker.start()
+            try:
+                result = self.shell("install", 'post_install_self_check; echo "installer would report success"',
+                                    updates={"PANEL_PORT": str(server.server_port), "WEB_BASE_PATH": "fixturebase",
+                                             "DOCTOR_EXIT": str(doctor_exit)}, setup=r'''
+codew() {
+  [[ "$#" -eq 1 && "$1" == doctor ]] || return 99
+  printf 'doctor\n' >> "$TRACE"
+  return "$DOCTOR_EXIT"
+}
+run_cli_function() {
+  [[ "$#" -eq 1 && "$1" == report_runtime_state ]] || return 99
+  printf 'report_runtime_state\n' >> "$TRACE"
+}
+''')
+            finally:
+                server.shutdown()
+                worker.join()
+
+        self.assertEqual(requests, expected_requests)
+        self.assertEqual(self.snapshot(), before)
+        if error is None and not doctor_exit:
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("installer would report success", result.stdout)
+            self.assertEqual(self.trace.read_text(), trace + "doctor\n")
+        else:
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn("installer would report success", result.stdout)
+            if error is not None:
+                self.assertIn("ERROR: Panel frontend check failed: " + error, result.stderr)
+            self.assertEqual(self.trace.read_text(), trace + "doctor\nreport_runtime_state\n")
+
+    @staticmethod
+    def frontend_routes(asset_base="/assets/"):
+        js, css = asset_base + "main.js", asset_base + "main.css"
+        html = f'<html><script src="{js}"></script><link rel="stylesheet" href="{css}"></html>'
+        return {"/fixturebase/": (200, "text/html; charset=utf-8", html.encode("utf-8")),
+                js: (200, "application/javascript", b"const ready = true;"),
+                css: (200, "text/css", b"body { display: block; }")}
+
+    def test_frontend_accepts_root_and_prefixed_assets(self):
+        for base in ("/assets/", "/fixturebase/assets/"):
+            with self.subTest(base=base):
+                routes = self.frontend_routes(base)
+                self.check_frontend(routes, list(routes))
+
+    def test_frontend_rejects_homepage_404_despite_healthy_api(self):
+        self.check_frontend({}, ["/fixturebase/"], "panel homepage returned HTTP 404")
+
+    def test_frontend_rejects_missing_assets(self):
+        for path, label in (("/assets/main.js", "JavaScript"), ("/assets/main.css", "CSS")):
+            with self.subTest(path=path):
+                routes = self.frontend_routes()
+                expected = list(routes)[:list(routes).index(path) + 1]
+                del routes[path]
+                self.check_frontend(routes, expected, f"{label} asset returned HTTP 404")
+
+    def test_frontend_rejects_html_instead_of_assets(self):
+        for path, label, media in (("/assets/main.js", "JavaScript", "application/javascript"),
+                                   ("/assets/main.css", "CSS", "text/css")):
+            for actual_type, reason in (("text/html", "returned an unexpected content type"),
+                                        (media, "is empty or contains HTML")):
+                with self.subTest(path=path, media=actual_type):
+                    routes = self.frontend_routes()
+                    routes[path] = (200, actual_type, b"\xef\xbb\xbf \n<!doctype html><html></html>")
+                    expected = list(routes)[:list(routes).index(path) + 1]
+                    self.check_frontend(routes, expected, f"{label} asset {reason}")
+
+    def test_frontend_rejects_html_without_bundles(self):
+        self.check_frontend({"/fixturebase/": (200, "text/html", b"<html>Another site</html>")},
+                            ["/fixturebase/"], "panel homepage does not reference both JavaScript and CSS")
+
+    def test_frontend_does_not_fetch_external_asset_references(self):
+        routes = self.frontend_routes()
+        status, media, html = routes["/fixturebase/"]
+        routes["/fixturebase/"] = (status, media, html.replace(b"/assets/main.js", b"https://ignored.invalid/main.js"))
+        self.check_frontend(routes, ["/fixturebase/"], "JavaScript reference is not a local panel asset")
+
+    def test_frontend_preserves_doctor_failure(self):
+        self.check_frontend(self.frontend_routes(), [], doctor_exit=1)
 
     def test_atomic_env_write_keeps_extensions_and_round_trips_quotes(self):
         self.ok("install", 'INSTALL_MODE=fast; resolve_existing_config; ADMIN_PASSWORD="$SPECIAL"; write_env; [[ "$(env_file_value CODEW_ADMIN_PASSWORD)" == "$SPECIAL" ]]',

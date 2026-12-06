@@ -1,5 +1,15 @@
 # Changelog
 
+## V0.7.9 stable-engineering (unreleased)
+
+- Synchronize source, frontend, API, Agent, and installer version metadata for v0.7.9.
+- Parse the BBR helper's JSON status without changing how BBR is enabled or disabled.
+- Add the `--fresh` entry to the repository installer. It checks for a clean Ubuntu 22.04 amd64 systemd host and installs the pinned v0.7.9 ZIP without advancing the official v0.7.8 update channel. The original ZIP is retained unchanged; its bundled installer does not include `--fresh`. The `--stable` and custom-manifest entries retain their existing behavior.
+- Keep the API health check and require the panel homepage and its referenced JavaScript and CSS to load before reporting installation success.
+- Preserve the existing static-panel directory permissions during supported fast upgrades, and parse the managed-upgrade runtime probe's JSON separately from its diagnostics.
+- Validate a fresh install on Ubuntu 22.04 LTS amd64 with fast/systemd using an isolated manifest, including panel login, client connectivity, and recovery after reboot. Publish the exact verified ZIP for fresh installs only.
+- A managed upgrade using a test-only v0.7.8 bridge API passed, including reboot, existing-client connectivity, idle observation, and whole-machine snapshot rollback. Direct managed upgrade from unmodified v0.7.8 is not supported. The public v0.7.9 download and short installer path have not been validated.
+
 ## V0.7.8 stable-engineering (2026-10-07)
 
 - Use `VERSION` as the source version baseline and synchronize runtime version labels.

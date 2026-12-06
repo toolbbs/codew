@@ -20,7 +20,7 @@ import (
 	"time"
 )
 
-const version = "0.7.8-stable-engineering"
+const version = "0.7.9-stable-engineering"
 
 type Heartbeat struct {
 	ServerID              string     `json:"server_id"`
