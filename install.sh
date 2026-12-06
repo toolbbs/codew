@@ -106,7 +106,7 @@ validate_fresh_options() {
 }
 
 require_clean_host() {
-  local init unit_entries path
+  local init unit_entries path listed_unit unit
   local -a paths=(
     /opt/codew /etc/codew /usr/local/bin/codew /usr/local/bin/codew-agent /usr/local/bin/codew-netopt
     /etc/sysctl.d/99-codew-bbr.conf
@@ -124,8 +124,16 @@ require_clean_host() {
   for path in "${paths[@]}"; do
     [[ ! -e "$path" && ! -L "$path" ]] || die "--fresh 发现已有安装路径：$path"
   done
-  unit_entries="$(systemctl list-unit-files --no-legend --no-pager "${units[@]}")" || die "无法确认已有服务文件"
-  [[ -z "$unit_entries" ]] || die "--fresh 发现已有服务文件，请使用干净主机"
+  # systemd 249 can return 1 for a filtered query with no matching unit files.
+  unit_entries="$(SYSTEMD_COLORS=0 systemctl list-unit-files --type=service --full --no-legend --no-pager)" ||
+    die "无法确认已有服务文件"
+  while IFS=$' \t' read -r listed_unit _; do
+    for unit in "${units[@]}"; do
+      if [[ "$listed_unit" == "$unit" ]]; then
+        die "--fresh 发现已有服务文件：${listed_unit}，请使用干净主机"
+      fi
+    done
+  done <<< "$unit_entries"
   unit_entries="$(systemctl list-units --all --type=service --plain --no-legend --no-pager "${units[@]}")" || die "无法确认已加载的服务"
   [[ -z "$unit_entries" ]] || die "--fresh 发现已加载的服务，请使用干净主机"
 }
