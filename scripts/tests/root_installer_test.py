@@ -16,7 +16,7 @@ import zipfile
 REPO = Path(__file__).resolve().parents[2]
 STABLE = "https://raw.githubusercontent.com/toolbbs/codew/main/version.json"
 CUSTOM = "https://manifest.invalid/version.json?channel=test&v=1"
-SHORT_ENTRY = "https://raw.githubusercontent.com/toolbbs/codew/v0.7.9/install.sh"
+SHORT_ENTRY = "https://raw.githubusercontent.com/toolbbs/codew/main/install.sh"
 RELEASE = "codew-v0.7.9-test-fixture"
 DOWNLOAD = f"https://releases.invalid/releases/download/v0.7.9/{RELEASE}.zip?test=1"
 FRESH_MANIFEST = "https://raw.githubusercontent.com/toolbbs/codew/v0.7.9/releases/v0.7.9/install.json"
@@ -482,10 +482,16 @@ class RootInstaller(unittest.TestCase):
         self.write_manifest(fresh=True)
         self.fresh(f"{FRESH_PREFLIGHT} curl curl", exit_code=1, error="ZIP 预检失败")
 
-    def test_readme_short_command_runs_only_after_complete_download(self):
+    def readme_command(self, heading):
         readme = (REPO / "README.md").read_text(encoding="utf-8")
-        section = readme.split("### 短命令", 1)[1]
-        command = section.split("```bash\n", 1)[1].split("\n```", 1)[0]
+        section = readme.split(f"### {heading}", 1)[1]
+        return section.split("```bash\n", 1)[1].split("\n```", 1)[0]
+
+    def test_readme_short_command_uses_main_fresh_entry(self):
+        self.assertEqual(self.readme_command("短命令"), f"bash <(curl -fsSL {SHORT_ENTRY}) --fresh")
+
+    def test_readme_download_first_command_runs_only_after_complete_download(self):
+        command = self.readme_command("先下载再执行")
         self.check(["-c", command], "curl bash")
         self.check(["-c", command], "curl", env={"DOWNLOAD_FAULT": "entry"}, exit_code=22)
 
