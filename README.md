@@ -5,8 +5,8 @@ codew 是一个面向跨境业务网络节点管理的控制台，用于统一�
 ## 当前版本
 
 - 源码开发版本：`0.7.9-stable-engineering`
-- 已发布版本：`0.7.8-stable-engineering`，见 [GitHub Release v0.7.8](https://github.com/toolbbs/codew/releases/tag/v0.7.8)。正式更新清单继续指向 v0.7.8。
-- v0.7.9 候选仅面向 **Ubuntu 22.04 LTS、x86_64（amd64）、fast/systemd 全新安装**。使用独立测试清单的在线安装、面板登录、节点与客户创建、客户端联网及重启恢复已通过真机验证。
+- 已发布版本：`0.7.8-stable-engineering`（正式更新清单版本），见 [GitHub Release v0.7.8](https://github.com/toolbbs/codew/releases/tag/v0.7.8)。
+- [v0.7.9 新机安装版](https://github.com/toolbbs/codew/releases/tag/v0.7.9)仅面向 **Ubuntu 22.04 LTS、x86_64（amd64）、fast/systemd 全新安装**。公开短命令的新装、面板登录和客户端联网已通过真机验证；同一修正版入口通过了重启恢复和 300 秒空闲观察。
 - 正式 v0.7.8 直接托管升级、旧 ZXY Panel 原地迁移、Debian、Docker、其他架构和跨模式切换不在 v0.7.9 发布支持范围内。下方旧品牌发布记录仅供历史参考。
 
 ## 功能列表
@@ -29,7 +29,9 @@ codew 是一个面向跨境业务网络节点管理的控制台，用于统一�
 
 ## 一键安装
 
-### v0.7.8 正式入口
+新装 v0.7.9 请使用下方短命令。v0.7.8 安装入口仍保留。
+
+### v0.7.8 安装入口
 
 只在未安装过 Codew 或 ZXY Panel 的 Ubuntu 22.04 x86_64 服务器上执行。先创建整机快照，再以 root 身份在 SSH 终端整段粘贴。命令会校验固定版本的安装脚本，通过正式清单下载并校验 ZIP，安装缺少的依赖并启动服务。
 
@@ -43,15 +45,25 @@ CODEW_INSTALL_MODE=fast FRESH_INSTALL=false \
   bash "$f"
 ```
 
-### 短命令：v0.7.9 全新安装（待发布）
+### 短命令：v0.7.9 全新安装
 
-**仅在 v0.7.9 Release 上线且公开入口验收通过后使用。** 请在干净的 Ubuntu 22.04 amd64 systemd 服务器上先创建整机快照，确认已有 `curl`，再以 root 在 SSH 终端执行。入口识别到已有的 Codew、ZXY Panel、Nginx 或 Xray 会停止，不用于升级或覆盖安装。
+请在干净的 Ubuntu 22.04 amd64 systemd 服务器上先创建整机快照，确认已有 `curl`，再以 root 在 SSH 终端执行。入口识别到已有的 Codew、ZXY Panel、Nginx 或 Xray 会停止，不用于升级或覆盖安装。
 
 ```bash
-(f=$(mktemp) && trap 'rm -f -- "$f"' EXIT && curl -fsSL --proto '=https' --proto-redir '=https' -o "$f" 'https://raw.githubusercontent.com/toolbbs/codew/v0.7.9/install.sh' && bash "$f" --fresh)
+bash <(curl -fsSL https://raw.githubusercontent.com/toolbbs/codew/main/install.sh) --fresh
 ```
 
-命令先完整下载入口脚本再执行。入口脚本来自 v0.7.9 标签，不单独校验脚本 SHA256；它读取[本版专用安装清单](releases/v0.7.9/install.json)，校验固定 ZIP 的 SHA256 并执行 ZIP 预检。装好后，面板仍使用正式更新清单。正式清单继续指向 v0.7.8，`--stable` 不用于安装 v0.7.9。
+末尾的 `--fresh` 不要删除。入口来自 `main`，读取[本版专用安装清单](releases/v0.7.9/install.json)，校验固定 ZIP 的 SHA256 并执行 ZIP 预检。装好后，面板的正式更新清单仍指向 v0.7.8。`--stable` 不用于安装 v0.7.9。
+
+短命令以安装器显示「安装完成」为准。如果 `curl` 报错或没有显示完成，不要把命令结束当成安装成功。
+
+### 先下载再执行（可选）
+
+此命令等入口脚本完整下载后才执行，下载失败时不会运行脚本。和短命令一样，ZIP 会校验 SHA256，入口脚本不单独校验 SHA256。
+
+```bash
+(f=$(mktemp) && trap 'rm -f -- "$f"' EXIT && curl -fsSL --proto '=https' --proto-redir '=https' -o "$f" 'https://raw.githubusercontent.com/toolbbs/codew/main/install.sh' && bash "$f" --fresh)
+```
 
 v0.7.9 安装后检查 `codew doctor` 显示目标版本与 `PASS`，再实际登录面板并验证客户端连通。安装完成后请更换管理员密码。不要公开包含密码、Token、完整面板入口或节点链接的安装日志。如果安装报错，先保留脱敏日志，不要直接重复执行。
 
@@ -140,7 +152,7 @@ Clash Verge 首页显示的“来源：服务器IP:面板端口”是订阅源�
 
 预发布的 `version-test.json` 只供测试，不是正式入口。本地候选使用独立的 `version.fast.json` 和 `SHA256SUMS`；ZIP 不内置正式清单。
 
-v0.7.9 拟复用已验收的原始 ZIP，不重打包。包内 README 和根安装器保留构建时的版本；新装短命令从 v0.7.9 标签下载入口，包内根安装器没有 `--fresh`。发布 ZIP 不等于启用正式更新清单。
+v0.7.9 原样复用已验收的 ZIP，不重打包。包内 README 和根安装器保留构建时的版本；新装短命令从 `main` 下载修正版入口，包内根安装器没有 `--fresh`。新机发布不改变正式更新清单。
 
 开发状态检查（默认模式）验证源码版本和示例清单，未发布时无需根目录 `version.json`。正式清单存在时仍会检查其格式、包名、下载地址和 SHA256 字段：
 
