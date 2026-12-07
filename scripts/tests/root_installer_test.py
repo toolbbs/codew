@@ -59,17 +59,25 @@ elif name == "ps":
 elif name == "systemctl":
     units = ["codew-api.service", "codew-agent.service", "zxy-panel.service",
              "zxy-panel-api.service", "zxy-agent.service", "nginx.service", "xray.service"]
-    assert args[-len(units):] == units
     if env.get("FAILED_SYSTEMCTL") == args[0]:
+        print("Failed to list systemd services", file=sys.stderr)
         sys.exit(1)
     if args[0] == "list-unit-files":
-        assert args[:-len(units)] == ["list-unit-files", "--no-legend", "--no-pager"]
+        entries = env.get("INSTALLED_UNITS", "ssh.service enabled enabled")
         if (Path(env["HOST_ROOT"]) / "late-unit").is_file():
-            print("codew-api.service enabled")
+            entries += "\ncodew-api.service enabled enabled"
+        if args == ["list-unit-files", "--no-legend", "--no-pager", *units]:
+            # Match systemd 249: an empty filtered result has exit status 1.
+            matched = [row for row in entries.splitlines() if row.split() and row.split()[0] in units]
+            if not matched:
+                sys.exit(1)
+            print("\n".join(matched))
         else:
-            print(env.get("INSTALLED_UNITS", ""))
+            assert args == ["list-unit-files", "--type=service", "--full", "--no-legend", "--no-pager"]
+            assert env["SYSTEMD_COLORS"] == "0"
+            print(entries)
     else:
-        assert args[:-len(units)] == ["list-units", "--all", "--type=service", "--plain", "--no-legend", "--no-pager"]
+        assert args == ["list-units", "--all", "--type=service", "--plain", "--no-legend", "--no-pager", *units]
         print(env.get("LOADED_UNITS", ""))
 elif name == "curl":
     assert args[args.index("--proto") + 1] == "=https"
@@ -436,9 +444,17 @@ class RootInstaller(unittest.TestCase):
                 self.assertTrue(marker.is_dir())
                 marker.rmdir()
 
+    def test_fresh_ignores_nonmatching_service_files_on_a_clean_host(self):
+        self.use_fresh_fixture()
+        entries = "ssh.service enabled enabled\nold-nginx.service disabled disabled\ncodew-api-helper.service static -"
+        result = self.fresh(env={"INSTALLED_UNITS": entries})
+        self.assertIn("安装完成", result.stdout)
+
     def test_fresh_rejects_unit_presence_or_unknown_systemd_state(self):
         for steps, env, error in (
             ("id uname ps systemctl", {"INSTALLED_UNITS": "nginx.service disabled"}, "发现已有服务文件"),
+            ("id uname ps systemctl", {"INSTALLED_UNITS": "ssh.service enabled enabled\ncodew-agent.service masked -"},
+             "发现已有服务文件：codew-agent.service"),
             (FRESH_PREFLIGHT, {"LOADED_UNITS": "xray.service loaded active running"}, "发现已加载的服务"),
             ("id uname ps systemctl", {"FAILED_SYSTEMCTL": "list-unit-files"}, "无法确认已有服务文件"),
             (FRESH_PREFLIGHT, {"FAILED_SYSTEMCTL": "list-units"}, "无法确认已加载的服务"),
